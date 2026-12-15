@@ -1,0 +1,41 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# --- Environments ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Tooling caches ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.coverage
+htmlcov/
+
+# --- ImmuScope data and artefacts (Zenodo downloads + generated output) ---
+data/
+weights/
+results/
+tmp_datasets/
+*.h5
+*.pt
+
+# --- Probe / profiling output ---
+probe_*/
+probe_*.json
+probe_*.txt
+
+# --- Logs ---
+*.log
+
