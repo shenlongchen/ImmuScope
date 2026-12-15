@@ -100,6 +100,55 @@ ImmuScope/
       --model-cnf configs/ImmuScope-EL.yaml
   ```
 
+  This trains an ensemble of `--num_models` models (10 by default, starting at `--start-id`)
+  and averages their predictions. Each model has its own checkpoint, its own pseudo-label file
+  and its own result files, so they are independent of one another.
+
+- Train the ensemble's models concurrently with `--jobs`.
+
+  ```bash
+  python main_antigen_presentation_train.py \
+      --data-cnf configs/data.yaml \
+      --model-cnf configs/ImmuScope-EL.yaml \
+      --jobs 5
+  ```
+
+  `-j/--jobs` runs that many models at a time, one process each, dealt round-robin over the
+  visible GPUs. The default of `1` is the original serial behaviour, so existing commands are
+  unaffected. Use `CUDA_VISIBLE_DEVICES` to choose which GPUs are visible:
+
+  ```bash
+  CUDA_VISIBLE_DEVICES=2,3 python main_antigen_presentation_train.py --jobs 10
+  ```
+
+  Two things are worth knowing before turning it up:
+
+  - **On a single GPU, concurrency only pays off with the CUDA MPS daemon running.** Without
+    it, kernels from separate processes time-slice rather than overlap, and five processes
+    return roughly the throughput of one. With it they share the device properly. Measured
+    end to end on an H100 NVL with this model, five processes on one GPU returned 1.18x the
+    throughput of a single process without MPS and 2.28x with it (1.02x and 1.95x counting
+    GPU time only). The knee is around five per GPU: eight returned 2.35x, a 3% gain for 60%
+    more memory.
+
+    ```bash
+    export CUDA_MPS_PIPE_DIRECTORY=$HOME/.mps/pipe     # also needed by every client
+    export CUDA_MPS_LOG_DIRECTORY=$HOME/.mps/log
+    mkdir -p $CUDA_MPS_PIPE_DIRECTORY $CUDA_MPS_LOG_DIRECTORY
+    nvidia-cuda-mps-control -d                         # stop it with: echo quit | nvidia-cuda-mps-control
+    ```
+
+    A client that does not see `CUDA_MPS_PIPE_DIRECTORY` silently runs *without* MPS and
+    reports no error, so check `nvidia-smi`: MPS clients show process type `M+C`, ordinary
+    ones `C`.
+
+  - **Memory scales with `--jobs`.** Every process loads its own copy of the training data, so
+    `--jobs 10` needs ten times the host RAM of a serial run. Lower it if the machine is
+    memory-constrained; finished models are written out as they complete either way.
+
+  Each model writes its own pair of log files, suffixed with its `model_id`. The ensemble
+  average over all models is written once, when the last model finishes.
+
 ### 2. CD4<sup>+</sup> T cell epitope prediction
 
 - Train CD4<sup>+</sup> T cell epitope prediction model based on antigen presentation prediction model.
