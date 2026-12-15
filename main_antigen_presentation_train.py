@@ -19,7 +19,10 @@ from ImmuScope.utils.utils import *
 
 def get_data_loader(data_cnf, mhc_name_seq, model_cnf):
     path_sa, path_ma = data_cnf['train_sa'], data_cnf['train_ma']
-    train_idx, valid_idx, test_idx = create_splits_train_valid_test(path_sa, train_ratio=0.1, valid_ratio=0.05,
+    # train_ratio defaults to 0.9. Passing 0.1 here trained on a tenth of the SA data and left
+    # the other 85% as the test split (create_splits_train_valid_test gives test whatever is
+    # left over after train and valid, so test_ratio below is not what sizes it).
+    train_idx, valid_idx, test_idx = create_splits_train_valid_test(path_sa, valid_ratio=0.05,
                                                                     test_ratio=0.05, seed=model_cnf['seed'])
     train_loader_sa = DataLoader(
         SinInstanceBag(path_sa, mhc_name_seq, indices=train_idx),

@@ -364,11 +364,16 @@ class Trainer(object):
 
         # save as dataset
         # 1. get dataset from train_loader_sa
-        mhc_names_sa = train_loader_sa.dataset.mhc_names
-        peptide_embedding_sa = np.squeeze(train_loader_sa.dataset.peptide_embedding, axis=1)
+        # Index by dataset.indices. SinInstanceBag loads the whole HDF5 file into memory and
+        # applies self.indices only inside __getitem__, so reading these arrays directly takes
+        # the validation and test rows as well. They are then written into train_path_ms and
+        # both fine-tuning stages train on them.
+        sa_idx = train_loader_sa.dataset.indices
+        mhc_names_sa = train_loader_sa.dataset.mhc_names[sa_idx]
+        peptide_embedding_sa = np.squeeze(train_loader_sa.dataset.peptide_embedding[sa_idx], axis=1)
 
-        peptide_contexts_sa = train_loader_sa.dataset.peptide_contexts
-        labels_sa = train_loader_sa.dataset.labels
+        peptide_contexts_sa = train_loader_sa.dataset.peptide_contexts[sa_idx]
+        labels_sa = train_loader_sa.dataset.labels[sa_idx]
 
         self.logger.info(
             f"[ sum of labels_sa: {sum(labels_sa)}, pseudo pos samples: {len(mhc_names_hc)}, "
