@@ -68,12 +68,27 @@ def calculate_auc(labels, scores):
     return roc_auc_score(labels, scores)
 
 def calculate_auc_0_1(labels, scores):
-    fpr, tpr, thresholds = roc_curve(labels, scores)
+    """Partial area under the ROC curve over fpr in [0, 0.1]. Maximum 0.1.
 
-    index_10_percent = np.where(fpr <= 0.1)[0][-1]
-    if index_10_percent < 1:
+    drop_intermediate=False is required. With roc_curve's default, vertices that are collinear
+    with their neighbours are discarded, so a straight run of the curve ending beyond fpr=0.1
+    is replaced by its two endpoints and the last *surviving* vertex at or below 0.1 can fall
+    well short of it. The integral then covers only part of its nominal range. A good model's
+    ROC is close to straight near the origin -- exactly the vertices that get dropped -- so the
+    shortfall grows with model quality, and because collinearity is an exact floating-point
+    test it is also unstable: scoring one model on two devices moved the old result by up to
+    0.06, against 1e-4 here.
+
+    The last trapezoid closes the interval at fpr=0.1 by linear interpolation between the
+    bracketing vertices, which is the usual convention for a partial AUC.
+    """
+    fpr, tpr, thresholds = roc_curve(labels, scores, drop_intermediate=False)
+
+    if len(fpr) < 2 or not np.all(np.isfinite(fpr)):
         return -1
-    auc_0_1 = auc(fpr[:index_10_percent + 1], tpr[:index_10_percent + 1])
+    mask = fpr <= 0.1
+    tpr_at_0_1 = np.interp(0.1, fpr, tpr)
+    auc_0_1 = auc(np.append(fpr[mask], 0.1), np.append(tpr[mask], tpr_at_0_1))
     return auc_0_1
 
 def calculate_ppv_from_probabilities(labels, scores):
