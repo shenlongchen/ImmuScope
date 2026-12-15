@@ -29,13 +29,20 @@ def truncated_normal_(tensor, mean=0.0, std=1.0):
     tensor.data.mul_(std).add_(mean)
 
 
-def load_config_and_setup_logging(data_cnf, model_cnf, logger_name='ImmuScope'):
+def load_config_and_setup_logging(data_cnf, model_cnf, logger_name='ImmuScope', log_suffix=''):
+    """Load both configs and attach file + console handlers to a named logger.
+
+    log_suffix is appended to the log file name. Concurrent trainers need it: the name is
+    otherwise built from the model name and a timestamp with one-second resolution, so
+    processes starting in the same second would share one pair of files and interleave their
+    writes. Empty by default, which is the original single-process name.
+    """
     # load config
     yaml = YAML(typ='safe')
     data_cnf, model_cnf = yaml.load(Path(data_cnf)), yaml.load(Path(model_cnf))
     # log file setting
     timestamp = datetime.now().strftime("%y-%m-%d_%H-%M-%S")
-    logger_path = Path(os.path.join(data_cnf['logs'], f'{model_cnf["name"]}_{timestamp}.log'))
+    logger_path = Path(os.path.join(data_cnf['logs'], f'{model_cnf["name"]}_{timestamp}{log_suffix}.log'))
     logger_path.parent.mkdir(parents=True, exist_ok=True)
 
     logger = logging.getLogger(logger_name)

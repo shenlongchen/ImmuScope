@@ -10,6 +10,8 @@ import os
 # a multi-GPU box, since this has to be set before torch initialises CUDA.
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
+import multiprocessing
+
 import click
 from torch.utils.data.dataloader import DataLoader
 from ImmuScope.datasets.datasets import MABags, SinInstanceBag
@@ -56,54 +58,105 @@ def test_immuscope_el_with_loader(trainer, test_loader):
             test_loader.dataset.mhc_names[test_loader.dataset.indices])
 
 
-@click.command()
-@click.option('-d', '--data-cnf', type=click.Path(exists=True), default="configs/data.yaml")
-@click.option('-m', '--model-cnf', type=click.Path(exists=True), default="configs/ImmuScope-EL.yaml")
-@click.option('-s', '--start-id', default=0)
-@click.option('-n', '--num_models', default=10)
-def main(data_cnf, model_cnf, start_id, num_models):
-    logger, data_cnf, model_cnf = load_config_and_setup_logging(data_cnf=data_cnf, model_cnf=model_cnf)
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+def train_one_model(model_id, data_cnf_path, model_cnf_path, device_str):
+    """Train and evaluate a single model_id, and return its test-set predictions.
+
+    Everything a model needs is keyed on model_id -- its checkpoint, its pseudo-label HDF5
+    file and its result files -- so models are independent and this can be called in its own
+    process. The configs are passed as paths and reloaded here rather than passed as objects,
+    because a spawned worker starts from a fresh interpreter.
+    """
+    logger, data_cnf, model_cnf = load_config_and_setup_logging(
+        data_cnf=data_cnf_path, model_cnf=model_cnf_path,
+        logger_name=f'ImmuScope-{model_id}', log_suffix=f'-{model_id}')
+    device = torch.device(device_str)
     model_name = model_cnf["name"]
     model_path = Path(os.path.join(Path(model_cnf['path']), 'EL', f'{model_name}.pt'))
 
     mhc_name_seq = get_mhc_name_seq(data_cnf['mhc_seq'])
 
-    scores_all, labels_all = [], []
     res_path = Path(data_cnf['results']) / f'{model_name}'
     res_path.mkdir(parents=True, exist_ok=True)
 
-    for model_id in range(start_id, start_id + num_models):
-        logger.info(f'------------- Start training model_id: {model_id} -  ------------')
-        path_ = model_path.with_stem(f'{model_path.stem}-{model_id}')
+    logger.info(f'------------- Start training model_id: {model_id} - device: {device} ------------')
+    path_ = model_path.with_stem(f'{model_path.stem}-{model_id}')
 
-        loader = get_data_loader(data_cnf, mhc_name_seq, model_cnf)
+    loader = get_data_loader(data_cnf, mhc_name_seq, model_cnf)
 
-        train_path_ms = Path(os.path.join(data_cnf["dataset_ms"], f"{model_name}_{model_id}_train.h5"))
-        res_path_with_id = Path(res_path, f'{model_name}-{model_id}')
+    train_path_ms = Path(os.path.join(data_cnf["dataset_ms"], f"{model_name}_{model_id}_train.h5"))
+    res_path_with_id = Path(res_path, f'{model_name}-{model_id}')
 
-        trainer = Trainer(ImmuScope, model_path=path_, device=device, logger=logger, **model_cnf['model'])
+    trainer = Trainer(ImmuScope, model_path=path_, device=device, logger=logger, **model_cnf['model'])
 
-        train_loader, valid_loader, test_loader, test_loader_ma_pos = loader
-        trainer.train_immuscope_el(train_loader, valid_loader, test_loader, test_loader_ma_pos, train_path_ms,
-                                   res_path=res_path_with_id, **model_cnf['train'])
+    train_loader, valid_loader, test_loader, test_loader_ma_pos = loader
+    trainer.train_immuscope_el(train_loader, valid_loader, test_loader, test_loader_ma_pos, train_path_ms,
+                               res_path=res_path_with_id, **model_cnf['train'])
 
-        pred_instances, pred_bags, labels, mhc_names = test_immuscope_el_with_loader(trainer, test_loader)
-        output_res(mhc_names, labels, pred_instances, res_path_with_id, logger=logger)
+    pred_instances, pred_bags, labels, mhc_names = test_immuscope_el_with_loader(trainer, test_loader)
+    output_res(mhc_names, labels, pred_instances, res_path_with_id, logger=logger)
 
-        logger.info(f'------------- Finish training model_id: {model_id} ------------\n')
+    logger.info(f'------------- Finish training model_id: {model_id} ------------\n')
+    return np.array(pred_instances), np.array(labels), np.array(mhc_names)
 
-        scores_all.append(np.array(pred_instances))
-        labels_all.append(np.array(labels))
 
-        scores_test = np.mean(scores_all, axis=0)
-        data_truth = np.mean(labels_all, axis=0)
-        auc0_1_test, aupr_test, ppv_test = calculate_all_metrics(data_truth, scores_test)
-        logger.info("All Mean Test: AUC0_1: {:.4f} - AUPR: {:.4f} - PPV: {:.4f}".format(
-            auc0_1_test, aupr_test, ppv_test))
-        logger.info(f'Finish test ---------------------------------- {model_id}')
-        res_path_final = Path.joinpath(res_path, f'results_{model_name}_avg')
-        output_res(mhc_names, data_truth, np.mean(scores_all, axis=0), res_path_final, logger=logger)
+def assign_devices(n_tasks):
+    """One device string per task, dealt round-robin over the visible GPUs."""
+    n_gpu = torch.cuda.device_count()
+    if n_gpu == 0:
+        return ['cpu'] * n_tasks
+    return [f'cuda:{i % n_gpu}' for i in range(n_tasks)]
+
+
+@click.command()
+@click.option('-d', '--data-cnf', type=click.Path(exists=True), default="configs/data.yaml")
+@click.option('-m', '--model-cnf', type=click.Path(exists=True), default="configs/ImmuScope-EL.yaml")
+@click.option('-s', '--start-id', default=0)
+@click.option('-n', '--num_models', default=10)
+@click.option('-j', '--jobs', default=1,
+              help='Train this many models concurrently, one process each, dealt round-robin '
+                   'over the visible GPUs. 1 (the default) is the original serial behaviour. '
+                   'The models are independent, so this is pure throughput, but each process '
+                   'holds its own copy of the datasets, so memory scales with it. On one GPU, '
+                   'concurrent processes only help with the CUDA MPS daemon running '
+                   '(nvidia-cuda-mps-control -d); without it their kernels time-slice instead '
+                   'of overlapping and there is almost nothing to gain.')
+def main(data_cnf, model_cnf, start_id, num_models, jobs):
+    data_cnf_path, model_cnf_path = data_cnf, model_cnf
+    logger, data_cnf, model_cnf = load_config_and_setup_logging(data_cnf=data_cnf, model_cnf=model_cnf)
+    model_name = model_cnf["name"]
+
+    res_path = Path(data_cnf['results']) / f'{model_name}'
+    res_path.mkdir(parents=True, exist_ok=True)
+
+    model_ids = list(range(start_id, start_id + num_models))
+    jobs = max(1, min(jobs, len(model_ids)))
+    tasks = [(model_id, data_cnf_path, model_cnf_path, device)
+             for model_id, device in zip(model_ids, assign_devices(len(model_ids)))]
+
+    if jobs == 1:
+        results = [train_one_model(*task) for task in tasks]
+    else:
+        logger.info(f'Training {len(model_ids)} models, {jobs} at a time, '
+                    f'over {torch.cuda.device_count()} GPU(s)')
+        # 'spawn', not 'fork': a forked child inherits the parent's CUDA state and cannot
+        # initialise its own. maxtasksperchild=1 gives every model a fresh process, so GPU
+        # memory is released between models when jobs < num_models.
+        ctx = multiprocessing.get_context('spawn')
+        with ctx.Pool(processes=jobs, maxtasksperchild=1) as pool:
+            results = pool.starmap(train_one_model, tasks)
+
+    scores_all = [scores for scores, _, _ in results]
+    labels_all = [labels for _, labels, _ in results]
+    mhc_names = results[0][2]
+
+    scores_test = np.mean(scores_all, axis=0)
+    data_truth = np.mean(labels_all, axis=0)
+    auc0_1_test, aupr_test, ppv_test = calculate_all_metrics(data_truth, scores_test)
+    logger.info("All Mean Test: AUC0_1: {:.4f} - AUPR: {:.4f} - PPV: {:.4f}".format(
+        auc0_1_test, aupr_test, ppv_test))
+    logger.info(f'Finish test ---------------------------------- {model_ids[-1]}')
+    res_path_final = Path.joinpath(res_path, f'results_{model_name}_avg')
+    output_res(mhc_names, data_truth, scores_test, res_path_final, logger=logger)
 
 
 if __name__ == '__main__':
