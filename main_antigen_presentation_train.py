@@ -5,7 +5,10 @@
 @Description : ImmuScope-EL use all MA (EL) and SA (EL) data to train for antigen presentation prediction
 """
 import os
-os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+# Honour CUDA_VISIBLE_DEVICES from the environment; "0" only when it is unset, which
+# keeps the previous behaviour as the default. Needed to run several models at once on
+# a multi-GPU box, since this has to be set before torch initialises CUDA.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
 import click
 from torch.utils.data.dataloader import DataLoader

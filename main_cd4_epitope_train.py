@@ -5,7 +5,10 @@
 @Description : ImmuScope: Fine-tune the model based on ImmuScope-EL model with BA data
 """
 import os
-os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+# Honour CUDA_VISIBLE_DEVICES from the environment; "0" only when it is unset, which
+# keeps the previous behaviour as the default. Needed to run several models at once on
+# a multi-GPU box, since this has to be set before torch initialises CUDA.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
 import click
 from torch.utils.data.dataloader import DataLoader
